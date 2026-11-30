@@ -1,6 +1,6 @@
 module github.com/red-hat-storage/odf-multicluster-orchestrator
 
-go 1.26.7
+go 1.26.9
 
 require (
 	github.com/argoproj/argo-cd/v3 v3.4.13
