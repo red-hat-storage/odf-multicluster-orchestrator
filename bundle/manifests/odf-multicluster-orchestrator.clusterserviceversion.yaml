@@ -246,7 +246,7 @@ metadata:
       ]
     capabilities: Seamless Upgrades
     console.openshift.io/plugins: '["odf-multicluster-console"]'
-    createdAt: "2026-11-24T07:41:04Z"
+    createdAt: "2026-12-02T05:02:04Z"
     features.operators.openshift.io/tls-profiles: "true"
     olm.skipRange: ""
     operators.openshift.io/infrastructure-features: '["disconnected"]'
@@ -375,6 +375,14 @@ spec:
           - delete
           - patch
           - update
+        - apiGroups:
+          - apiextensions.k8s.io
+          resources:
+          - customresourcedefinitions
+          verbs:
+          - get
+          - list
+          - watch
         - apiGroups:
           - app.k8s.io
           resources:

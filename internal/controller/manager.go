@@ -29,6 +29,7 @@ import (
 	viewv1beta1 "github.com/stolostron/multicloud-operators-foundation/pkg/apis/view/v1beta1"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -71,6 +72,7 @@ func init() {
 	utilruntime.Must(argov1alpha1.AddToScheme(mgrScheme))
 	utilruntime.Must(appsubapis.AddToScheme(mgrScheme))
 	utilruntime.Must(appv1beta1.AddToScheme(mgrScheme))
+	utilruntime.Must(extv1.AddToScheme(mgrScheme))
 	// +kubebuilder:scaffold:scheme
 }
 

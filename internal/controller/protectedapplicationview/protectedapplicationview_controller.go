@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	multiclusterv1alpha1 "github.com/red-hat-storage/odf-multicluster-orchestrator/api/v1alpha1"
@@ -13,6 +14,7 @@ import (
 	argov1alpha1 "github.com/argoproj/argo-cd/v3/pkg/apis/application/v1alpha1"
 	ramenv1alpha1 "github.com/ramendr/ramen/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -24,7 +26,9 @@ import (
 	appv1beta1 "sigs.k8s.io/application/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -44,12 +48,17 @@ const (
 	clusterDecisionResourceIndexName   = "spec.generators.clusterDecisionResource.placement"
 	placementIndexName                 = "spec.placementRef.name"
 	lastAppDeploymentClusterAnnotation = "drplacementcontrol.ramendr.openshift.io/last-app-deployment-cluster"
+	applicationSetCrdName              = "applicationsets.argoproj.io"
 )
 
 type ProtectedApplicationViewReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 	Logger *slog.Logger
+
+	cache            cache.Cache
+	controller       controller.Controller
+	crdsBeingWatched sync.Map
 }
 
 type ApplicationResult struct {
@@ -62,6 +71,7 @@ type ApplicationResult struct {
 // +kubebuilder:rbac:groups=multicluster.odf.openshift.io,resources=protectedapplicationviews,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=multicluster.odf.openshift.io,resources=protectedapplicationviews/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=ramendr.openshift.io,resources=drplacementcontrols,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ramendr.openshift.io,resources=drpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=argoproj.io,resources=applicationsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=placements;placementdecisions,verbs=get;list;watch
@@ -131,30 +141,6 @@ func (r *ProtectedApplicationViewReconciler) getPrimaryClusterFromDRPC(drpc *ram
 func (r *ProtectedApplicationViewReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
-	if err := mgr.GetCache().IndexField(ctx, &argov1alpha1.ApplicationSet{},
-		clusterDecisionResourceIndexName,
-		func(o client.Object) []string {
-			appSet, ok := o.(*argov1alpha1.ApplicationSet)
-			if !ok {
-				return nil
-			}
-			var placements []string
-
-			for _, gen := range appSet.Spec.Generators {
-				if gen.ClusterDecisionResource != nil {
-					for key, value := range gen.ClusterDecisionResource.LabelSelector.MatchLabels {
-						if strings.Contains(key, placementLabel) {
-							placements = append(placements, value)
-						}
-					}
-				}
-			}
-
-			return placements
-		}); err != nil {
-		return fmt.Errorf("failed to setup ApplicationSet index: %w", err)
-	}
-
 	if err := mgr.GetCache().IndexField(ctx, &ramenv1alpha1.DRPlacementControl{},
 		placementIndexName,
 		func(o client.Object) []string {
@@ -167,7 +153,7 @@ func (r *ProtectedApplicationViewReconciler) SetupWithManager(mgr ctrl.Manager) 
 		return err
 	}
 
-	return ctrl.NewControllerManagedBy(mgr).
+	controller, err := ctrl.NewControllerManagedBy(mgr).
 		For(&multiclusterv1alpha1.ProtectedApplicationView{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&ramenv1alpha1.DRPlacementControl{},
 			handler.EnqueueRequestsFromMapFunc(r.findPAVsForDRPC),
@@ -176,11 +162,34 @@ func (r *ProtectedApplicationViewReconciler) SetupWithManager(mgr ctrl.Manager) 
 			handler.EnqueueRequestsFromMapFunc(r.findPAVsForPlacement)).
 		Watches(&placementv1beta1.PlacementDecision{},
 			handler.EnqueueRequestsFromMapFunc(r.findPAVsForPlacementDecision)).
-		Complete(r)
+		Watches(
+			&extv1.CustomResourceDefinition{},
+			handler.EnqueueRequestsFromMapFunc(r.findAllPAVs),
+			builder.WithPredicates(
+				utils.NamePredicate(applicationSetCrdName),
+				utils.EventTypePredicate(true, false, false, false),
+			),
+			builder.OnlyMetadata,
+		).
+		Build(r)
+	if err != nil {
+		return err
+	}
+
+	r.controller = controller
+	r.cache = mgr.GetCache()
+	// mark the ApplicationSet CRD as tracked, but not yet watched
+	r.crdsBeingWatched.Store(applicationSetCrdName, false)
+
+	return nil
 }
 
 func (r *ProtectedApplicationViewReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := r.Logger.With("PAV", req.Name, "Namespace", req.Namespace)
+
+	if err := r.reconcileDynamicWatches(ctx); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	pav := &multiclusterv1alpha1.ProtectedApplicationView{}
 	if err := r.Get(ctx, req.NamespacedName, pav); err != nil {
@@ -314,6 +323,74 @@ func (r *ProtectedApplicationViewReconciler) updatePAVStatus(
 	return ctrl.Result{}, nil
 }
 
+// reconcileDynamicWatches establishes watches on resources whose CRDs may not
+// exist when the manager starts. It is a no-op once the watch is established
+// or while the CRD is absent from the cluster.
+func (r *ProtectedApplicationViewReconciler) reconcileDynamicWatches(ctx context.Context) error {
+	return r.setupApplicationSetWatch(ctx)
+}
+
+// setupApplicationSetWatch establishes the ApplicationSet index and watch once
+// the ApplicationSet CRD (installed by the GitOps operator) is found on the
+// cluster. Until then, listing ApplicationSets would fail with "no matches
+// for kind", so the CRD presence is checked before any watch is added.
+func (r *ProtectedApplicationViewReconciler) setupApplicationSetWatch(ctx context.Context) error {
+	watchExists, foundCrd := r.crdsBeingWatched.Load(applicationSetCrdName)
+	watchEstablished, ok := watchExists.(bool)
+	if !foundCrd || (ok && watchEstablished) {
+		return nil
+	}
+
+	crd := &metav1.PartialObjectMetadata{}
+	crd.SetGroupVersionKind(extv1.SchemeGroupVersion.WithKind("CustomResourceDefinition"))
+	crd.Name = applicationSetCrdName
+	if err := r.Get(ctx, client.ObjectKeyFromObject(crd), crd); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	// CRD doesn't exist in the cluster
+	if crd.UID == "" {
+		return nil
+	}
+
+	// add an index for the Placements referenced by ApplicationSet generators.
+	// This starts the ApplicationSet informer (cache watch) lazily, which is
+	// what would have crashed the manager at startup if done in
+	// SetupWithManager while the CRD is absent.
+	if err := r.cache.IndexField(ctx, &argov1alpha1.ApplicationSet{},
+		clusterDecisionResourceIndexName,
+		func(o client.Object) []string {
+			appSet, ok := o.(*argov1alpha1.ApplicationSet)
+			if !ok {
+				return nil
+			}
+			var placements []string
+			for _, gen := range appSet.Spec.Generators {
+				if gen.ClusterDecisionResource != nil {
+					for key, value := range gen.ClusterDecisionResource.LabelSelector.MatchLabels {
+						if strings.Contains(key, placementLabel) {
+							placements = append(placements, value)
+						}
+					}
+				}
+			}
+			return placements
+		}); err != nil {
+		return fmt.Errorf("failed to setup ApplicationSet index: %w", err)
+	}
+
+	r.crdsBeingWatched.Store(applicationSetCrdName, true)
+	r.Logger.Info("Successfully added a dynamic watch on ApplicationSet")
+	return nil
+}
+
+// applicationSetWatchEstablished returns true if the ApplicationSet CRD was
+// found on the cluster and the dynamic watch has been established.
+func (r *ProtectedApplicationViewReconciler) applicationSetWatchEstablished() bool {
+	watchExists, foundCrd := r.crdsBeingWatched.Load(applicationSetCrdName)
+	watchEstablished, ok := watchExists.(bool)
+	return foundCrd && ok && watchEstablished
+}
+
 // findApplicationForDRPC reverse maps the DRPlacementControl to its application (ApplicationSet, Subscription, or Discovered)
 func (r *ProtectedApplicationViewReconciler) findApplicationForDRPC(
 	ctx context.Context,
@@ -322,10 +399,14 @@ func (r *ProtectedApplicationViewReconciler) findApplicationForDRPC(
 ) (ApplicationResult, error) {
 	logger := r.Logger.With("DRPC", drpc.Name, "Namespace", drpc.Namespace)
 
-	appSet, err := r.findApplicationSetByPlacement(ctx, drpc, placement)
-	if err != nil {
-		logger.Error("Failed to search for ApplicationSet", "error", err)
-		return ApplicationResult{}, err
+	var appSet *argov1alpha1.ApplicationSet
+	if r.applicationSetWatchEstablished() {
+		var err error
+		appSet, err = r.findApplicationSetByPlacement(ctx, drpc, placement)
+		if err != nil {
+			logger.Error("Failed to search for ApplicationSet", "error", err)
+			return ApplicationResult{}, err
+		}
 	}
 
 	if appSet != nil {
@@ -600,6 +681,31 @@ func (r *ProtectedApplicationViewReconciler) findPAVsForPlacement(
 			NamespacedName: types.NamespacedName{
 				Name:      drpc.Name,
 				Namespace: drpc.Namespace,
+			},
+		})
+	}
+
+	return requests
+}
+
+// findAllPAVs enqueues all ProtectedApplicationViews, used to trigger
+// reconciliation when the ApplicationSet CRD is created.
+func (r *ProtectedApplicationViewReconciler) findAllPAVs(
+	ctx context.Context,
+	_ client.Object,
+) []reconcile.Request {
+	pavList := &multiclusterv1alpha1.ProtectedApplicationViewList{}
+	if err := r.List(ctx, pavList); err != nil {
+		r.Logger.Error("Failed to list ProtectedApplicationViews", "error", err)
+		return nil
+	}
+
+	requests := make([]reconcile.Request, 0, len(pavList.Items))
+	for _, pav := range pavList.Items {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      pav.Name,
+				Namespace: pav.Namespace,
 			},
 		})
 	}
