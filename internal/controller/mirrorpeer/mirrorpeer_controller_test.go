@@ -167,7 +167,7 @@ func makeClientInfoJSON(clientID, providerManagedCluster, namespace string) stri
 		ProviderInfo: odf.ProviderInfo{
 			Version:                    "5.0.0",
 			ProviderManagedClusterName: providerManagedCluster,
-			NamespacedName:             types.NamespacedName{Name: "storagecluster", Namespace: namespace},
+			NamespacedName:             odf.NamespacedName{Name: "storagecluster", Namespace: namespace},
 		},
 	}
 	b, _ := json.Marshal(ci)

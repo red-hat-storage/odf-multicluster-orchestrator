@@ -33,7 +33,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	addonapiv1alpha1 "open-cluster-management.io/api/addon/v1alpha1"
 	workv1 "open-cluster-management.io/api/work/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,7 +100,7 @@ func clientInfoConfigMap(t *testing.T, clusters ...string) *corev1.ConfigMap {
 				Version:                    "5.1.0",
 				DeploymentType:             "external",
 				ProviderManagedClusterName: cluster,
-				NamespacedName: types.NamespacedName{
+				NamespacedName: odf.NamespacedName{
 					Name:      "ocs-storagecluster",
 					Namespace: "openshift-storage",
 				},
