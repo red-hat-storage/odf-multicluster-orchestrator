@@ -19,8 +19,6 @@ package odf
 import (
 	"encoding/json"
 	"fmt"
-
-	"k8s.io/apimachinery/pkg/types"
 )
 
 type InfoCephBlockPool struct {
@@ -36,16 +34,21 @@ type TLSInfo struct {
 	ClientCertName  string `json:"clientCertName"`
 }
 
+type NamespacedName struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
 type ProviderInfo struct {
-	Version                       string               `json:"version"`
-	DeploymentType                string               `json:"deploymentType"`
-	ProviderManagedClusterName    string               `json:"providerManagedClusterName"`
-	NamespacedName                types.NamespacedName `json:"namespacedName"`
-	StorageProviderEndpoint       string               `json:"storageProviderEndpoint"`
-	CephClusterFSID               string               `json:"cephClusterFSID"`
-	StorageProviderPublicEndpoint string               `json:"storageProviderPublicEndpoint"`
-	InfoCephBlockPools            []InfoCephBlockPool  `json:"infoCephBlockPools"`
-	TLSInfo                       TLSInfo              `json:"tlsInfo,omitempty"`
+	Version                       string              `json:"version"`
+	DeploymentType                string              `json:"deploymentType"`
+	ProviderManagedClusterName    string              `json:"providerManagedClusterName"`
+	NamespacedName                NamespacedName      `json:"namespacedName"`
+	StorageProviderEndpoint       string              `json:"storageProviderEndpoint"`
+	CephClusterFSID               string              `json:"cephClusterFSID"`
+	StorageProviderPublicEndpoint string              `json:"storageProviderPublicEndpoint"`
+	InfoCephBlockPools            []InfoCephBlockPool `json:"infoCephBlockPools"`
+	TLSInfo                       TLSInfo             `json:"tlsInfo,omitempty"`
 }
 
 type ClientInfo struct {

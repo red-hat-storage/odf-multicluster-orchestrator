@@ -49,7 +49,7 @@ func makeClientInfoJSON(clientID, providerManagedCluster, namespace string) stri
 		ProviderInfo: ProviderInfo{
 			Version:                    "5.0.0",
 			ProviderManagedClusterName: providerManagedCluster,
-			NamespacedName:             types.NamespacedName{Name: "storagecluster", Namespace: namespace},
+			NamespacedName:             NamespacedName{Name: "storagecluster", Namespace: namespace},
 		},
 	}
 	b, _ := json.Marshal(ci)
@@ -587,7 +587,7 @@ func TestCreateStorageClusterPeerIncludesTLSManifests(t *testing.T) {
 
 	sideA := ClientInfo{ProviderInfo: ProviderInfo{
 		ProviderManagedClusterName:    "side-a",
-		NamespacedName:                types.NamespacedName{Namespace: "openshift-storage"},
+		NamespacedName:                NamespacedName{Namespace: "openshift-storage"},
 		StorageProviderPublicEndpoint: "https://side-a.example.com",
 		TLSInfo: TLSInfo{
 			ServerSAN:       "side-a-server",
@@ -599,7 +599,7 @@ func TestCreateStorageClusterPeerIncludesTLSManifests(t *testing.T) {
 	}}
 	sideB := ClientInfo{ProviderInfo: ProviderInfo{
 		ProviderManagedClusterName:    "side-b",
-		NamespacedName:                types.NamespacedName{Namespace: "openshift-storage"},
+		NamespacedName:                NamespacedName{Namespace: "openshift-storage"},
 		StorageProviderPublicEndpoint: "https://side-b.example.com",
 		TLSInfo: TLSInfo{
 			ServerSAN:       "side-b-server",

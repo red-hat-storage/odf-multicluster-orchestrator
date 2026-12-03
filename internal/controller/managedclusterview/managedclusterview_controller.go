@@ -202,11 +202,14 @@ func (r *ManagedClusterViewReconciler) getOdfInfoMap(ctx context.Context, manage
 			})
 		}
 		providerInfo := odf.ProviderInfo{
-			Version:                       odfInfo.Version,
-			DeploymentType:                odfInfo.DeploymentType,
-			CephClusterFSID:               odfInfo.StorageCluster.CephClusterFSID,
-			StorageProviderEndpoint:       odfInfo.StorageCluster.StorageProviderEndpoint,
-			NamespacedName:                odfInfo.StorageCluster.NamespacedName,
+			Version:                 odfInfo.Version,
+			DeploymentType:          odfInfo.DeploymentType,
+			CephClusterFSID:         odfInfo.StorageCluster.CephClusterFSID,
+			StorageProviderEndpoint: odfInfo.StorageCluster.StorageProviderEndpoint,
+			NamespacedName: odf.NamespacedName{
+				Name:      odfInfo.StorageCluster.NamespacedName.Name,
+				Namespace: odfInfo.StorageCluster.NamespacedName.Namespace,
+			},
 			ProviderManagedClusterName:    managedClusterName,
 			StorageProviderPublicEndpoint: providerPublicEndpoint,
 			TLSInfo: odf.TLSInfo{
