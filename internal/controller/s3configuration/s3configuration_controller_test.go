@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,7 @@ import (
 	obv1alpha1 "github.com/kube-object-storage/lib-bucket-provisioner/pkg/apis/objectbucket.io/v1alpha1"
 	rmn "github.com/ramendr/ramen/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -295,6 +297,74 @@ func TestEnsureOBCManifestWork(t *testing.T) {
 				t.Errorf("OBC StorageClassName incorrect. Got: %s, Want: test-storage-class", obc.Spec.StorageClassName)
 			}
 		}
+	}
+}
+
+func TestEnsureWorkAgentRBAC(t *testing.T) {
+	s3Config := &multiclusterv1alpha1.S3Configuration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "test-s3config",
+			UID:  "test-uid",
+		},
+		Spec: multiclusterv1alpha1.S3ConfigurationSpec{
+			InternalS3: &multiclusterv1alpha1.InternalS3Spec{
+				ProviderCluster:  "cluster1",
+				StorageClassName: "test-storage-class",
+				Namespace:        "test-namespace",
+				OBCName:          "custom-obc",
+			},
+			ManagedClusters: []string{"cluster1", "cluster2"},
+		},
+	}
+
+	r := getFakeS3ConfigurationReconciler(t, s3Config)
+	ctx := context.TODO()
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	if err := r.ensureWorkAgentRBAC(ctx, logger, s3Config); err != nil {
+		t.Errorf("ensureWorkAgentRBAC() failed. Error: %s", err)
+	}
+
+	// Verify ManifestWork was created in the provider cluster namespace
+	mw := &workv1.ManifestWork{}
+	err := r.Get(ctx, types.NamespacedName{
+		Name:      WorkAgentRBACManifestWorkName,
+		Namespace: "cluster1",
+	}, mw)
+	if err != nil {
+		t.Errorf("Failed to get ManifestWork. Error: %s", err)
+		return
+	}
+
+	if len(mw.Spec.Workload.Manifests) != 1 {
+		t.Errorf("ManifestWork should contain 1 manifest, got: %d", len(mw.Spec.Workload.Manifests))
+		return
+	}
+
+	// Verify the ClusterRole grants OBC access and carries the aggregate label
+	var clusterRole rbacv1.ClusterRole
+	if err := json.Unmarshal(mw.Spec.Workload.Manifests[0].Raw, &clusterRole); err != nil {
+		t.Errorf("Failed to unmarshal ClusterRole from manifest: %v", err)
+		return
+	}
+
+	if clusterRole.Name != WorkAgentOBCClusterRoleName {
+		t.Errorf("ClusterRole name incorrect. Got: %s, Want: %s", clusterRole.Name, WorkAgentOBCClusterRoleName)
+	}
+	if clusterRole.Labels[utils.WorkAgentAggregateToLabel] != "true" {
+		t.Errorf("ClusterRole missing aggregate label %s", utils.WorkAgentAggregateToLabel)
+	}
+	if len(clusterRole.Rules) != 1 {
+		t.Fatalf("ClusterRole should have 1 rule, got: %d", len(clusterRole.Rules))
+	}
+	rule := clusterRole.Rules[0]
+	if !slices.Contains(rule.APIGroups, "objectbucket.io") || !slices.Contains(rule.Resources, "objectbucketclaims") {
+		t.Errorf("ClusterRole rule does not grant objectbucketclaims access: %+v", rule)
+	}
+
+	// Ensure it is idempotent
+	if err := r.ensureWorkAgentRBAC(ctx, logger, s3Config); err != nil {
+		t.Errorf("ensureWorkAgentRBAC() not idempotent. Error: %s", err)
 	}
 }
 
