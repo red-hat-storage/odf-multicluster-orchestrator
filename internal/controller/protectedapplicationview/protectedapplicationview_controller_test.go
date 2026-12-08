@@ -620,10 +620,56 @@ func getFakePAVReconciler(objects ...client.Object) *ProtectedApplicationViewRec
 		).
 		Build()
 
-	return &ProtectedApplicationViewReconciler{
+	r := &ProtectedApplicationViewReconciler{
 		Client: fakeClient,
 		Scheme: scheme,
 		Logger: utils.GetLogger(utils.GetZapLogger(true)),
+	}
+	// simulate the ApplicationSet CRD being present (GitOps installed), so
+	// that the ApplicationSet discovery path is exercised
+	r.crdsBeingWatched.Store(applicationSetCrdName, true)
+	return r
+}
+
+// TestPAVReconcile_ApplicationSetCRDAbsent verifies that on a hub without the
+// GitOps operator (ApplicationSet CRD missing), reconciliation does not fail
+// and falls back to the Discovered application type.
+func TestPAVReconcile_ApplicationSetCRDAbsent(t *testing.T) {
+	pav := createTestPAV()
+	drpc := createTestDRPCForPAV()
+	placement := createTestPlacementForPAV()
+	appSet := createTestApplicationSetForPAV()
+	drPolicy := createTestDRPolicyForPAV()
+	placementDecision := createTestPlacementDecisionForPAV()
+
+	r := getFakePAVReconciler(pav, drpc, placement, appSet, drPolicy, placementDecision)
+	// simulate the manager having started without the ApplicationSet CRD
+	r.crdsBeingWatched.Store(applicationSetCrdName, false)
+
+	ctx := context.TODO()
+	req := ctrl.Request{
+		NamespacedName: types.NamespacedName{
+			Name:      pavTestDRPCName,
+			Namespace: pavTestNamespace,
+		},
+	}
+
+	_, err := r.Reconcile(ctx, req)
+	if err != nil {
+		t.Fatalf("Reconcile failed: %v", err)
+	}
+
+	updatedPAV := &multiclusterv1alpha1.ProtectedApplicationView{}
+	err = r.Get(ctx, types.NamespacedName{
+		Name:      pavTestDRPCName,
+		Namespace: pavTestNamespace,
+	}, updatedPAV)
+	if err != nil {
+		t.Fatalf("Failed to get PAV: %v", err)
+	}
+
+	if updatedPAV.Status.ApplicationInfo.Type != multiclusterv1alpha1.DiscoveredType {
+		t.Errorf("Expected DiscoveredType, got %s", updatedPAV.Status.ApplicationInfo.Type)
 	}
 }
 

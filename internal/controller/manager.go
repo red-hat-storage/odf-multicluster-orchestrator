@@ -29,6 +29,7 @@ import (
 	viewv1beta1 "github.com/stolostron/multicloud-operators-foundation/pkg/apis/view/v1beta1"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -71,6 +72,7 @@ func init() {
 	utilruntime.Must(argov1alpha1.AddToScheme(mgrScheme))
 	utilruntime.Must(appsubapis.AddToScheme(mgrScheme))
 	utilruntime.Must(appv1beta1.AddToScheme(mgrScheme))
+	utilruntime.Must(extv1.AddToScheme(mgrScheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -215,9 +217,10 @@ func (o *ManagerOptions) runManager(ctx context.Context) {
 					return nil, nil
 				},
 			},
-			// Only cache ManagedClusterViews created by this controller
+			// Cache ManagedClusterViews created by MCO (any created-by value: managedcluster
+			// controller's configmap MCVs and the MirrorPeer controller's sync/status MCVs).
 			&viewv1beta1.ManagedClusterView{}: {
-				Label: labels.SelectorFromSet(labels.Set{utils.CreatedByLabelKey: "odf-multicluster-managedcluster-controller"}),
+				Label: createByMCOLabelSelector,
 			},
 			// Only cache the specific TLSProfile resource we monitor
 			&ocstlsv1.TLSProfile{}: {
