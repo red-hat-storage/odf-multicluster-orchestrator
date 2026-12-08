@@ -16,6 +16,7 @@ import (
 	templatev1 "github.com/openshift/api/template/v1"
 	ramenv1alpha1 "github.com/ramendr/ramen/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +47,15 @@ const (
 	RBDVolumeReplicationClassDefaultAnnotation        = "replication.storage.openshift.io/is-default-class"
 	RamenMaintenanceModeLabelKey                      = "ramendr.openshift.io/maintenancemodes"
 	RamenMaintenanceModeLabelValue                    = "Failover"
+
+	// WorkAgentVRCTemplateRoleNameTemplate and
+	// WorkAgentVGRCTemplateRoleNameTemplate name the ClusterRoles included in
+	// the vrc/vgrc ManifestWorks that grant the klusterlet work agent
+	// permission to manage the OpenShift Templates those ManifestWorks
+	// deliver on the spoke. The %v is the DRPolicy name hash, matching the
+	// ManifestWork names.
+	WorkAgentVRCTemplateRoleNameTemplate  = "open-cluster-management:klusterlet-work-sa:agent:vrc-template-%v"
+	WorkAgentVGRCTemplateRoleNameTemplate = "open-cluster-management:klusterlet-work-sa:agent:vgrc-template-%v"
 )
 
 type DRPolicyReconciler struct {
@@ -275,6 +285,37 @@ func (r *DRPolicyReconciler) createOrUpdateManifestWorkForVRCAndVGRC(ctx context
 
 	manifestWorkName := fmt.Sprintf("vrc-%v", utils.FnvHash(dp.Name))
 	vgrcManifestWorkName := fmt.Sprintf("vgrc-%v", utils.FnvHash(dp.Name))
+
+	// The ManifestWorks below deliver OpenShift Templates that wrap the
+	// VolumeReplicationClass/VolumeGroupReplicationClass definitions; the
+	// actual classes are instantiated on the spoke by ocs-operator using its
+	// own RBAC. The work agent therefore only needs permission to manage the
+	// Templates. Each role is included as the first manifest of its own
+	// ManifestWork so it is applied before the Templates and, on ManifestWork
+	// deletion, deleted after them. The DRPolicy hash suffix keeps the roles
+	// distinct per ManifestWork so deleting one ManifestWork never removes a
+	// grant another ManifestWork still relies on.
+	vrcWorkAgentRBACJSON, err := utils.BuildWorkAgentClusterRole(
+		fmt.Sprintf(WorkAgentVRCTemplateRoleNameTemplate, utils.FnvHash(dp.Name)),
+		rbacv1.PolicyRule{
+			APIGroups: []string{templatev1.GroupName},
+			Resources: []string{"templates"},
+		},
+	)
+	if err != nil {
+		return err
+	}
+	vgrcWorkAgentRBACJSON, err := utils.BuildWorkAgentClusterRole(
+		fmt.Sprintf(WorkAgentVGRCTemplateRoleNameTemplate, utils.FnvHash(dp.Name)),
+		rbacv1.PolicyRule{
+			APIGroups: []string{templatev1.GroupName},
+			Resources: []string{"templates"},
+		},
+	)
+	if err != nil {
+		return err
+	}
+
 	for _, pr := range mp.Spec.Items {
 		cInfo, err := odf.GetClientInfoFromConfigMap(cm.Data, utils.GetKey(pr.ClusterName, pr.StorageClusterRef.Name))
 		if err != nil {
@@ -282,6 +323,13 @@ func (r *DRPolicyReconciler) createOrUpdateManifestWorkForVRCAndVGRC(ctx context
 		}
 
 		var manifestList []workv1.Manifest
+		// work agent RBAC must be the first manifest: applied before the
+		// VRC Templates, deleted last on ManifestWork deletion
+		manifestList = append(manifestList, workv1.Manifest{
+			RawExtension: runtime.RawExtension{
+				Raw: vrcWorkAgentRBACJSON,
+			},
+		})
 		for _, vrc := range vrcList {
 			vrcTemplateJson, err := getTemplateForVRC(vrc, cInfo.ProviderInfo.NamespacedName.Namespace)
 			if err != nil {
@@ -295,6 +343,13 @@ func (r *DRPolicyReconciler) createOrUpdateManifestWorkForVRCAndVGRC(ctx context
 		}
 
 		var vgrcManifestList []workv1.Manifest
+		// work agent RBAC must be the first manifest: applied before the
+		// VGRC Templates, deleted last on ManifestWork deletion
+		vgrcManifestList = append(vgrcManifestList, workv1.Manifest{
+			RawExtension: runtime.RawExtension{
+				Raw: vgrcWorkAgentRBACJSON,
+			},
+		})
 		for _, vgrc := range vgrcList {
 			for _, cephblockpool := range cInfo.ProviderInfo.InfoCephBlockPools {
 				if cephblockpool.MirrorEnabled {

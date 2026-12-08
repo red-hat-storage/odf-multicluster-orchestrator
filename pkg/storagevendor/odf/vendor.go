@@ -36,6 +36,7 @@ import (
 
 	ocsv1 "github.com/red-hat-storage/ocs-operator/api/v4/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,6 +55,17 @@ const (
 	StorageClusterPeerNameAnnotationKey = "ocs.openshift.io/storage-cluster-peer"
 	ManagedClusterAddOn                 = "ManagedClusterAddOn"
 	AddonApiVersion                     = "addon.open-cluster-management.io/v1alpha1"
+
+	// WorkAgentStorageClusterPeerRoleName is the ClusterRole included in the
+	// storageclusterpeer ManifestWork that grants the klusterlet work agent
+	// permission to manage the StorageClusterPeer and the CA ConfigMaps that
+	// ManifestWork delivers
+	WorkAgentStorageClusterPeerRoleName = "open-cluster-management:klusterlet-work-sa:agent:storageclusterpeer"
+
+	// WorkAgentStorageClientMappingRoleName is the ClusterRole included in
+	// the storage-client-mapping ManifestWork that grants the klusterlet
+	// work agent permission to manage the ConfigMap it delivers
+	WorkAgentStorageClientMappingRoleName = "open-cluster-management:klusterlet-work-sa:agent:storage-client-mapping"
 )
 
 type ODFVendor struct {
@@ -310,10 +322,12 @@ func (odf *ODFVendor) removeClientIDFromClusterPairingConfigMap(ctx context.Cont
 		delete(configMap.Data, ci.ClientID)
 		odf.logger.Info("Removed clientID from cluster pairing ConfigMap", "ClientID", ci.ClientID, "Provider", providerName)
 
+		var manifests [][]byte
 		updatedObjJson, err := json.Marshal(configMap)
 		if err != nil {
 			return fmt.Errorf("failed to marshal updated ConfigMap: %w", err)
 		}
+		manifests = append(manifests, updatedObjJson)
 
 		ownerRef := metav1.OwnerReference{
 			APIVersion: mirrorPeer.APIVersion,
@@ -322,7 +336,18 @@ func (odf *ODFVendor) removeClientIDFromClusterPairingConfigMap(ctx context.Cont
 			UID:        mirrorPeer.UID,
 		}
 
-		_, err = utils.CreateOrUpdateManifestWork(ctx, odf.client, manifestWorkName, providerName, []workv1.ManifestConfigOption{}, ownerRef, updatedObjJson)
+		workAgentRBACJSON, err := utils.BuildWorkAgentClusterRole(
+			WorkAgentStorageClientMappingRoleName,
+			rbacv1.PolicyRule{
+				APIGroups: []string{corev1.GroupName},
+				Resources: []string{"configmaps"},
+			},
+		)
+		if err != nil {
+			return err
+		}
+		manifests = append(manifests, workAgentRBACJSON)
+		_, err = utils.CreateOrUpdateManifestWork(ctx, odf.client, manifestWorkName, providerName, []workv1.ManifestConfigOption{}, ownerRef, manifests...)
 		if err != nil {
 			return fmt.Errorf("failed to update ManifestWork for provider %s: %w", providerName, err)
 		}
@@ -487,6 +512,26 @@ func createStorageClusterPeer(ctx context.Context, client client.Client, logger 
 		clientInfo = append(clientInfo, ci)
 	}
 
+	// Grant the klusterlet work agent permission to manage everything this
+	// ManifestWork delivers: the StorageClusterPeer and the two CA
+	// ConfigMaps. It is included as the first manifest of the ManifestWork so
+	// it is applied before the payloads and, on ManifestWork deletion,
+	// deleted after them.
+	workAgentRBACJSON, err := utils.BuildWorkAgentClusterRole(
+		WorkAgentStorageClusterPeerRoleName,
+		rbacv1.PolicyRule{
+			APIGroups: []string{ocsv1.GroupVersion.Group},
+			Resources: []string{"storageclusterpeers"},
+		},
+		rbacv1.PolicyRule{
+			APIGroups: []string{corev1.GroupName},
+			Resources: []string{"configmaps"},
+		},
+	)
+	if err != nil {
+		return err
+	}
+
 	for i := range items {
 		var storageClusterPeerName string
 		var oppositeClient ClientInfo
@@ -533,6 +578,9 @@ func createStorageClusterPeer(ctx context.Context, client client.Client, logger 
 			StorageClusterPeerSpec: storageClusterPeer.Spec,
 		}
 		var manifests [][]byte
+		// work agent RBAC must be the first manifest: applied before the
+		// StorageClusterPeer, deleted last on ManifestWork deletion
+		manifests = append(manifests, workAgentRBACJSON)
 		currentTLSInfo := currentClient.ProviderInfo.TLSInfo
 		oppositeTLSInfo := oppositeClient.ProviderInfo.TLSInfo
 		serverCAConfigMapName := storageClusterPeerName + "-server-ca"
@@ -761,11 +809,12 @@ func updateProviderConfigMap(logger *slog.Logger, ctx context.Context, client cl
 	logger.Info("Updating ConfigMap with paired client info", "ProviderClientID", providerClientInfo.ClientID, "PairedClientID", pairedClientInfo.ClientID)
 	configMap.Data[providerClientInfo.ClientID] = pairedClientInfo.ClientID
 
+	var manifests [][]byte
 	updatedObjJson, err := json.Marshal(configMap)
 	if err != nil {
 		return fmt.Errorf("failed to marshal updated ConfigMap: %w", err)
 	}
-
+	manifests = append(manifests, updatedObjJson)
 	ownerRef := metav1.OwnerReference{
 		APIVersion: mirrorPeer.APIVersion,
 		Kind:       mirrorPeer.Kind,
@@ -774,7 +823,19 @@ func updateProviderConfigMap(logger *slog.Logger, ctx context.Context, client cl
 	}
 
 	logger.Info("Creating or updating ManifestWork with updated ConfigMap")
-	_, err = utils.CreateOrUpdateManifestWork(ctx, client, manifestWorkName, manifestWorkNamespace, []workv1.ManifestConfigOption{}, ownerRef, updatedObjJson)
+	workAgentRBACJSON, err := utils.BuildWorkAgentClusterRole(
+		WorkAgentStorageClientMappingRoleName,
+		rbacv1.PolicyRule{
+			APIGroups: []string{corev1.GroupName},
+			Resources: []string{"configmaps"},
+		},
+	)
+	if err != nil {
+		return err
+	}
+	manifests = append(manifests, workAgentRBACJSON)
+
+	_, err = utils.CreateOrUpdateManifestWork(ctx, client, manifestWorkName, manifestWorkNamespace, []workv1.ManifestConfigOption{}, ownerRef, manifests...)
 	if err != nil {
 		return fmt.Errorf("failed to update ManifestWork for provider %s: %w", providerName, err)
 	}
