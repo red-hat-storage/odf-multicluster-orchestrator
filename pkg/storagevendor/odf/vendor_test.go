@@ -23,13 +23,17 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 
 	multiclusterv1alpha1 "github.com/red-hat-storage/odf-multicluster-orchestrator/api/v1alpha1"
 	"github.com/red-hat-storage/odf-multicluster-orchestrator/pkg/utils"
 
+	ocsv1 "github.com/red-hat-storage/ocs-operator/api/v4/v1"
+
 	viewv1beta1 "github.com/stolostron/multicloud-operators-foundation/pkg/apis/view/v1beta1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -653,8 +657,36 @@ func TestCreateStorageClusterPeerIncludesTLSManifests(t *testing.T) {
 			t.Fatalf("failed to get ManifestWork %s: %v", key, err)
 		}
 		manifests := manifestWork.Spec.Workload.Manifests
-		if len(manifests) != 3 {
-			t.Fatalf("expected two CA ConfigMaps and one peer manifest, got %d manifests", len(manifests))
+		if len(manifests) != 4 {
+			t.Fatalf("expected work agent RBAC, two CA ConfigMaps and one peer manifest, got %d manifests", len(manifests))
+		}
+
+		// the work agent RBAC ClusterRole must be the first manifest
+		var workAgentRole rbacv1.ClusterRole
+		if err := json.Unmarshal(manifests[0].RawExtension.Raw, &workAgentRole); err != nil {
+			t.Fatalf("failed to decode work agent ClusterRole manifest: %v", err)
+		}
+		if workAgentRole.Name != WorkAgentStorageClusterPeerRoleName {
+			t.Errorf("unexpected work agent ClusterRole name: got %q, want %q", workAgentRole.Name, WorkAgentStorageClusterPeerRoleName)
+		}
+		if workAgentRole.Labels[utils.WorkAgentAggregateToLabel] != "true" {
+			t.Errorf("work agent ClusterRole missing aggregate label %s", utils.WorkAgentAggregateToLabel)
+		}
+		if len(workAgentRole.Rules) != 2 {
+			t.Fatalf("expected storageclusterpeers and configmaps rules, got %d rules", len(workAgentRole.Rules))
+		}
+		expectedRules := []rbacv1.PolicyRule{
+			{APIGroups: []string{ocsv1.GroupVersion.Group}, Resources: []string{"storageclusterpeers"}},
+			{APIGroups: []string{corev1.GroupName}, Resources: []string{"configmaps"}},
+		}
+		for i, expected := range expectedRules {
+			actual := workAgentRole.Rules[i]
+			if !reflect.DeepEqual(actual.APIGroups, expected.APIGroups) || !reflect.DeepEqual(actual.Resources, expected.Resources) {
+				t.Errorf("unexpected work agent ClusterRole rule %d: got %#v, want %#v", i, actual, expected)
+			}
+			if !reflect.DeepEqual(actual.Verbs, []string{"get", "create", "update", "delete"}) {
+				t.Errorf("unexpected work agent ClusterRole verbs: %#v", actual.Verbs)
+			}
 		}
 
 		remotePeerName := getStorageClusterPeerName(tc.remoteName)
@@ -666,8 +698,8 @@ func TestCreateStorageClusterPeerIncludesTLSManifests(t *testing.T) {
 			{name: remotePeerName + "-client-ca", content: tc.remoteTLS.ClientCMContent},
 		} {
 			var configMap corev1.ConfigMap
-			if err := json.Unmarshal(manifests[i].RawExtension.Raw, &configMap); err != nil {
-				t.Fatalf("failed to decode CA ConfigMap manifest %d: %v", i, err)
+			if err := json.Unmarshal(manifests[i+1].RawExtension.Raw, &configMap); err != nil {
+				t.Fatalf("failed to decode CA ConfigMap manifest %d: %v", i+1, err)
 			}
 			if configMap.Name != expected.name || configMap.Data["ca.crt"] != expected.content {
 				t.Errorf("unexpected CA ConfigMap: got %q with ca.crt %q", configMap.Name, configMap.Data["ca.crt"])
@@ -675,7 +707,7 @@ func TestCreateStorageClusterPeerIncludesTLSManifests(t *testing.T) {
 		}
 
 		var peerManifest storageClusterPeerManifest
-		if err := json.Unmarshal(manifests[2].RawExtension.Raw, &peerManifest); err != nil {
+		if err := json.Unmarshal(manifests[3].RawExtension.Raw, &peerManifest); err != nil {
 			t.Fatalf("failed to decode StorageClusterPeer manifest: %v", err)
 		}
 		if peerManifest.Spec.ServerCAConfigMap.Name != remotePeerName+"-server-ca" || peerManifest.Spec.ServerCAConfigMap.Key != "ca.crt" {

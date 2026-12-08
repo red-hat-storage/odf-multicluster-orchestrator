@@ -29,6 +29,7 @@ import (
 	obv1alpha1 "github.com/kube-object-storage/lib-bucket-provisioner/pkg/apis/objectbucket.io/v1alpha1"
 	rmn "github.com/ramendr/ramen/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -50,6 +51,14 @@ const (
 
 	// OBCNamePrefix is the default prefix for OBC names
 	OBCNamePrefix = "odrbucket"
+
+	// WorkAgentRBACManifestWorkName is the per-provider-cluster ManifestWork
+	// that delivers the work agent RBAC to the spoke
+	WorkAgentRBACManifestWorkName = "s3config-work-agent-rbac"
+
+	// WorkAgentOBCClusterRoleName is the ClusterRole created on the spoke that
+	// lets the klusterlet work agent manage OBCs
+	WorkAgentOBCClusterRoleName = "open-cluster-management:klusterlet-work-sa:agent:obc"
 )
 
 // S3ConfigurationReconciler reconciles a S3Configuration object
@@ -429,6 +438,14 @@ func (r *S3ConfigurationReconciler) reconcileInternalS3Type(ctx context.Context,
 		return ctrl.Result{}, err
 	}
 
+	// Ensure the klusterlet work agent on the spoke can manage the OBC
+	// delivered via ManifestWork
+	if err := r.ensureWorkAgentRBAC(ctx, logger, s3Config); err != nil {
+		s3Config.Status.Phase = multiclusterv1alpha1.S3ConfigurationPhaseFailed
+		s3Config.Status.Message = fmt.Sprintf("Failed to ensure work agent RBAC: %v", err)
+		return ctrl.Result{}, err
+	}
+
 	obcCreated, err := r.ensureOBCManifestWork(ctx, logger, s3Config)
 	if err != nil {
 		s3Config.Status.Phase = multiclusterv1alpha1.S3ConfigurationPhaseFailed
@@ -484,6 +501,53 @@ func (r *S3ConfigurationReconciler) ensureManagedClusterAddOn(ctx context.Contex
 	}
 
 	logger.Info("S3Config addon ensured", "cluster", providerCluster)
+	return nil
+}
+
+// ensureWorkAgentRBAC creates a ManifestWork that grants the klusterlet work
+// agent (klusterlet-work-sa) on the provider cluster permission to manage
+// ObjectBucketClaims. The ManifestWork applies a ClusterRole on the spoke that
+// is aggregated into the work agent's permissions via the
+// open-cluster-management.io/aggregate-to-work label.
+func (r *S3ConfigurationReconciler) ensureWorkAgentRBAC(ctx context.Context, logger *slog.Logger, s3Config *multiclusterv1alpha1.S3Configuration) error {
+	providerCluster := s3Config.Spec.InternalS3.ProviderCluster
+	logger.Info("Ensuring work agent RBAC", "providerCluster", providerCluster)
+
+	clusterRoleJSON, err := utils.BuildWorkAgentClusterRole(
+		WorkAgentOBCClusterRoleName,
+		rbacv1.PolicyRule{
+			APIGroups: []string{"objectbucket.io"},
+			Resources: []string{"objectbucketclaims"},
+		},
+	)
+	if err != nil {
+		return err
+	}
+
+	// The ManifestWork is shared by all S3Configurations using the same
+	// provider cluster, so it is not owned by this S3Configuration; cleanup is
+	// handled in cleanupManagedClusterAddOn when the last user goes away.
+	mw := &workv1.ManifestWork{}
+	mw.Name = WorkAgentRBACManifestWorkName
+	mw.Namespace = providerCluster
+
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, mw, func() error {
+		utils.AddLabel(mw, utils.CreatedByLabelKey, utils.CreatorMulticlusterOrchestrator)
+		mw.Spec.Workload.Manifests = []workv1.Manifest{
+			{
+				RawExtension: runtime.RawExtension{
+					Raw: clusterRoleJSON,
+				},
+			},
+		}
+		return nil
+	}); err != nil {
+		logger.Error("Failed to create/update work agent RBAC ManifestWork",
+			"manifestWork", WorkAgentRBACManifestWorkName, "cluster", providerCluster, "error", err)
+		return err
+	}
+
+	logger.Info("Work agent RBAC ManifestWork ensured", "manifestWork", WorkAgentRBACManifestWorkName, "cluster", providerCluster)
 	return nil
 }
 
@@ -707,7 +771,8 @@ func (r *S3ConfigurationReconciler) removeS3ProfileFromRamenConfig(ctx context.C
 	)
 }
 
-// cleanupManagedClusterAddOn deletes MCA if no other S3Configuration uses this cluster
+// cleanupManagedClusterAddOn deletes the MCA and the shared work agent RBAC
+// ManifestWork if no other S3Configuration uses this cluster
 func (r *S3ConfigurationReconciler) cleanupManagedClusterAddOn(ctx context.Context, logger *slog.Logger, providerCluster string, currentS3ConfigName string) error {
 	// List all S3Configurations
 	s3ConfigList := &multiclusterv1alpha1.S3ConfigurationList{}
@@ -729,8 +794,18 @@ func (r *S3ConfigurationReconciler) cleanupManagedClusterAddOn(ctx context.Conte
 		}
 	}
 
-	// No other S3Config uses this cluster, safe to delete MCA
-	logger.Info("Deleting ManagedClusterAddOn as no S3Configuration uses this cluster", "cluster", providerCluster)
+	// No other S3Config uses this cluster, safe to delete the shared work
+	// agent RBAC ManifestWork and the MCA
+	logger.Info("Cleaning up work agent RBAC ManifestWork and ManagedClusterAddOn as no S3Configuration uses this cluster", "cluster", providerCluster)
+
+	rbacMW := &workv1.ManifestWork{}
+	rbacMW.Name = WorkAgentRBACManifestWorkName
+	rbacMW.Namespace = providerCluster
+	if err := r.Delete(ctx, rbacMW); err != nil && !errors.IsNotFound(err) {
+		logger.Error("Failed to delete work agent RBAC ManifestWork", "error", err)
+		return err
+	}
+
 	mca := &addonapiv1alpha1.ManagedClusterAddOn{}
 	mca.Name = utils.S3ConfigAddonName
 	mca.Namespace = providerCluster
