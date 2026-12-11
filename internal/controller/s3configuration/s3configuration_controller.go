@@ -660,7 +660,7 @@ func (r *S3ConfigurationReconciler) ensureRamenSecret(ctx context.Context, logge
 	logger.Info("Copying S3 credentials to Ramen namespace", "sourceSecret", client.ObjectKeyFromObject(secret), "targetNamespace", r.CurrentNamespace)
 
 	ramenSecret := &corev1.Secret{}
-	ramenSecret.Name = s3Config.Name
+	ramenSecret.Name = fmt.Sprintf("s3Config-%v", utils.FnvHash(s3Config.Name))
 	ramenSecret.Namespace = r.CurrentNamespace
 
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, ramenSecret, func() error {
@@ -676,11 +676,11 @@ func (r *S3ConfigurationReconciler) ensureRamenSecret(ctx context.Context, logge
 		}
 		return nil
 	}); err != nil {
-		logger.Error("Failed to create/update secret in Ramen namespace", "error", err, "secretName", s3Config.Name)
+		logger.Error("Failed to create/update secret in Ramen namespace", "error", err, "secretName", ramenSecret.Name)
 		return err
 	}
 
-	logger.Info("Successfully copied secret to Ramen namespace", "secretName", s3Config.Name, "namespace", r.CurrentNamespace)
+	logger.Info("Successfully copied secret to Ramen namespace", "secretName", ramenSecret.Name, "namespace", r.CurrentNamespace)
 	return nil
 }
 
