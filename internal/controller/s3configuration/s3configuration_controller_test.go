@@ -19,12 +19,14 @@ package s3configuration
 import (
 	"context"
 	"encoding/json"
-	"github.com/stretchr/testify/assert"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 
 	multiclusterv1alpha1 "github.com/red-hat-storage/odf-multicluster-orchestrator/api/v1alpha1"
 	"github.com/red-hat-storage/odf-multicluster-orchestrator/pkg/utils"
@@ -526,8 +528,9 @@ func TestEnsureRamenSecret(t *testing.T) {
 
 	// Verify Ramen secret was created
 	ramenSecret := &corev1.Secret{}
+	secretName := fmt.Sprintf("s3Config-%v", utils.FnvHash("test-s3config"))
 	err = r.Get(ctx, types.NamespacedName{
-		Name:      "test-s3config",
+		Name:      secretName,
 		Namespace: r.CurrentNamespace,
 	}, ramenSecret)
 	if err != nil {
@@ -1025,7 +1028,8 @@ func TestReconcile_ExternalS3(t *testing.T) {
 
 	// Ramen secret copied into the operator namespace, named after the CR.
 	ramenSecret := &corev1.Secret{}
-	if err := r.Get(ctx, types.NamespacedName{Name: "ext-s3", Namespace: currentNamespace}, ramenSecret); err != nil {
+	secretName := fmt.Sprintf("s3Config-%v", utils.FnvHash("ext-s3"))
+	if err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: currentNamespace}, ramenSecret); err != nil {
 		t.Fatalf("expected Ramen secret to be created: %s", err)
 	}
 	if string(ramenSecret.Data[utils.AwsAccessKeyId]) != "access-key" {
