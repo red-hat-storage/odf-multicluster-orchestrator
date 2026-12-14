@@ -91,9 +91,26 @@ func (r *S3ConfigurationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&multiclusterv1alpha1.S3Configuration{}).
-		Owns(&addonapiv1alpha1.ManagedClusterAddOn{}).
-		Owns(&addonapiv1alpha1.ClusterManagementAddOn{}).
-		Owns(&workv1.ManifestWork{}).
+		// The s3config MCA and CMA are shared by S3Configurations (the CMA is the MCA's controller), so each
+		// S3Configuration is a non-controller owner. Only re-assert on create/delete or spec drift; status
+		// is owned by the addon-manager and not consumed here.
+		Owns(
+			&addonapiv1alpha1.ManagedClusterAddOn{},
+			builder.MatchEveryOwner,
+			builder.WithPredicates(
+				predicate.GenerationChangedPredicate{},
+			),
+		).
+		Owns(
+			&addonapiv1alpha1.ClusterManagementAddOn{},
+			builder.MatchEveryOwner,
+			builder.WithPredicates(
+				predicate.GenerationChangedPredicate{},
+			),
+		).
+		// MatchEveryOwner also covers the shared work agent RBAC ManifestWork, where each
+		// S3Configuration on the provider cluster is a non-controller owner.
+		Owns(&workv1.ManifestWork{}, builder.MatchEveryOwner).
 		Owns(&rmn.DRCluster{}).
 		Owns(&corev1.Secret{}).
 		Watches(
@@ -484,15 +501,17 @@ func (r *S3ConfigurationReconciler) ensureManagedClusterAddOn(ctx context.Contex
 	}
 
 	// Step 2: Create/Update ManagedClusterAddOn (per-cluster installation)
-	managedClusterAddOn := addonapiv1alpha1.ManagedClusterAddOn{}
+	managedClusterAddOn := &addonapiv1alpha1.ManagedClusterAddOn{}
 	managedClusterAddOn.Name = utils.S3ConfigAddonName
 	managedClusterAddOn.Namespace = providerCluster
 
-	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, &managedClusterAddOn, func() error {
-		if err := controllerutil.SetOwnerReference(s3Config, clusterManagementAddOn, r.Scheme); err != nil {
+	// Non-controller ownerRef: the MCA is shared across S3Configurations on this cluster (its controller
+	// is the CMA) and is deleted explicitly by cleanupManagedClusterAddOn once the last one goes away.
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, managedClusterAddOn, func() error {
+		if err := controllerutil.SetOwnerReference(s3Config, managedClusterAddOn, r.Scheme); err != nil {
 			return err
 		}
-		utils.AddLabel(&managedClusterAddOn, utils.CreatedByLabelKey, utils.CreatorMulticlusterOrchestrator)
+		utils.AddLabel(managedClusterAddOn, utils.CreatedByLabelKey, utils.CreatorMulticlusterOrchestrator)
 		managedClusterAddOn.Spec.InstallNamespace = s3Config.Spec.InternalS3.Namespace
 		return nil
 	}); err != nil {
@@ -525,13 +544,16 @@ func (r *S3ConfigurationReconciler) ensureWorkAgentRBAC(ctx context.Context, log
 	}
 
 	// The ManifestWork is shared by all S3Configurations using the same
-	// provider cluster, so it is not owned by this S3Configuration; cleanup is
-	// handled in cleanupManagedClusterAddOn when the last user goes away.
+	// provider cluster, so each one is a non-controller owner (for the watch);
+	// cleanup is handled in cleanupManagedClusterAddOn when the last user goes away.
 	mw := &workv1.ManifestWork{}
 	mw.Name = WorkAgentRBACManifestWorkName
 	mw.Namespace = providerCluster
 
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, mw, func() error {
+		if err := controllerutil.SetOwnerReference(s3Config, mw, r.Scheme); err != nil {
+			return err
+		}
 		utils.AddLabel(mw, utils.CreatedByLabelKey, utils.CreatorMulticlusterOrchestrator)
 		mw.Spec.Workload.Manifests = []workv1.Manifest{
 			{
