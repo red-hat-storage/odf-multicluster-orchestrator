@@ -314,8 +314,12 @@ func (r *S3ConfigurationReconciler) reconcilePhases(ctx context.Context, logger 
 		}
 	} else if s3Config.Spec.ExternalS3 != nil {
 		// External S3: the user has already created the secret on the hub.
+		secretNamespace := s3Config.Spec.ExternalS3.SecretRef.Namespace
+		if secretNamespace != r.CurrentNamespace {
+			return reconcile.Result{}, fmt.Errorf("expected the external secret to be in %s, found in %s", r.CurrentNamespace, secretNamespace)
+		}
 		secret.Name = s3Config.Spec.ExternalS3.SecretRef.Name
-		secret.Namespace = s3Config.Spec.ExternalS3.SecretRef.Namespace
+		secret.Namespace = secretNamespace
 
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(secret), secret); err != nil {
 			return reconcile.Result{}, fmt.Errorf("failed to get the secret for External S3: %w", err)
