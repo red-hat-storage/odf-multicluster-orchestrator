@@ -528,7 +528,7 @@ func TestEnsureRamenSecret(t *testing.T) {
 
 	// Verify Ramen secret was created
 	ramenSecret := &corev1.Secret{}
-	secretName := fmt.Sprintf("s3Config-%v", utils.FnvHash("test-s3config"))
+	secretName := fmt.Sprintf("s3config-%v", utils.FnvHash("test-s3config"))
 	err = r.Get(ctx, types.NamespacedName{
 		Name:      secretName,
 		Namespace: r.CurrentNamespace,
@@ -1028,7 +1028,7 @@ func TestReconcile_ExternalS3(t *testing.T) {
 
 	// Ramen secret copied into the operator namespace, named after the CR.
 	ramenSecret := &corev1.Secret{}
-	secretName := fmt.Sprintf("s3Config-%v", utils.FnvHash("ext-s3"))
+	secretName := fmt.Sprintf("s3config-%v", utils.FnvHash("ext-s3"))
 	if err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: currentNamespace}, ramenSecret); err != nil {
 		t.Fatalf("expected Ramen secret to be created: %s", err)
 	}
