@@ -681,7 +681,7 @@ case multiclusterv1alpha1.NetApp:
 
 ## 11. Related Resources
 
-- **General MirrorPeer**: `design/mirrorpeer-overview.md`
-- **Manifest Sync (IBM Scale)**: `design/manifest-sync.md`
+- **General MirrorPeer**: `docs/design/mirrorpeer-overview.md`
+- **Manifest Sync (IBM Scale)**: `docs/design/manifest-sync.md`
 - **RHACM ManagedClusterView**: https://open-cluster-management.io/concepts/managedclusterview/
 - **RHACM ClusterClaim**: https://open-cluster-management.io/concepts/clusterclaim/
