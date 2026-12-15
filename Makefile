@@ -69,10 +69,10 @@ endif
 ##@ Build
 
 build: manifests generate fmt vet golangci-lint kube-linter ## Build manager binary.
-	go build -ldflags=${LDFLAGS} -o bin/manager cmd/main.go
+	go build -ldflags=${LDFLAGS} -o bin/manager ./cmd/
 
 run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+	go run ./cmd/
 
 operator-build: manifests generate fmt vet golangci-lint kube-linter ## Build docker image with the manager.
 	${BUILD_TOOL} build --build-arg=LDFLAGS=${LDFLAGS} -t ${IMG} .
