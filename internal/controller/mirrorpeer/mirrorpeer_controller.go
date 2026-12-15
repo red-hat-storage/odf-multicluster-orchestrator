@@ -38,6 +38,7 @@ import (
 	viewv1beta1 "github.com/stolostron/multicloud-operators-foundation/pkg/apis/view/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -303,40 +304,6 @@ func (r *MirrorPeerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return reqs
 	}
 
-	addonToMirrorPeerMapFunc := func(ctx context.Context, object client.Object) []ctrl.Request {
-		r.Logger.Debug("Mapping ManagedClusterAddon to MirrorPeer", "ManagedClusterAddon", client.ObjectKeyFromObject(object))
-		var reqs []ctrl.Request
-		addon, ok := object.(*addonapiv1alpha1.ManagedClusterAddOn)
-		if !ok {
-			r.Logger.Debug("Unable to cast object into ManagedClusterAddon. Not requeing any requests.")
-			return reqs
-		}
-		for _, owners := range addon.GetOwnerReferences() {
-			if owners.Kind == MirrorPeer {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: owners.Name}})
-			}
-		}
-		r.Logger.Info("MirrorPeer reconcile requests generated based on ManagedClusterAddon change.", "RequestCount", len(reqs), "Requests", reqs)
-		return reqs
-	}
-
-	clusterAddonToMirrorPeerMapFunc := func(ctx context.Context, object client.Object) []ctrl.Request {
-		r.Logger.Debug("Mapping ClusterManagementAddOn to MirrorPeer", "ClusterManagementAddOn", client.ObjectKeyFromObject(object))
-		var reqs []ctrl.Request
-		addon, ok := object.(*addonapiv1alpha1.ClusterManagementAddOn)
-		if !ok {
-			r.Logger.Debug("Unable to cast object into ClusterManagementAddOn. Not requeing any requests.")
-			return reqs
-		}
-		for _, owners := range addon.GetOwnerReferences() {
-			if owners.Kind == MirrorPeer {
-				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: owners.Name}})
-			}
-		}
-		r.Logger.Info("MirrorPeer reconcile requests generated based on ClusterManagementAddOn change.", "RequestCount", len(reqs), "Requests", reqs)
-		return reqs
-	}
-
 	crdManifestWorkToMirrorPeerMapFunc := func(ctx context.Context, object client.Object) []ctrl.Request {
 		r.Logger.Debug("Mapping CRD ManifestWork to MirrorPeer", "ManifestWork", client.ObjectKeyFromObject(object))
 		var reqs []ctrl.Request
@@ -392,28 +359,48 @@ func (r *MirrorPeerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		},
 	}
 
+	// The reconciler only consumes the ManagedClusterAddOn's Available condition (and re-asserts spec),
+	// so ignore metadata/managedFields churn and other status updates from the addon-manager and agent lease.
+	mcaAvailableChangedPredicate := predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldMCA, okOld := e.ObjectOld.(*addonapiv1alpha1.ManagedClusterAddOn)
+			newMCA, okNew := e.ObjectNew.(*addonapiv1alpha1.ManagedClusterAddOn)
+			if !okOld || !okNew {
+				return false
+			}
+			if oldMCA.GetGeneration() != newMCA.GetGeneration() {
+				return true
+			}
+			oldAvailable := meta.FindStatusCondition(oldMCA.Status.Conditions, addonapiv1alpha1.ManagedClusterAddOnConditionAvailable)
+			newAvailable := meta.FindStatusCondition(newMCA.Status.Conditions, addonapiv1alpha1.ManagedClusterAddOnConditionAvailable)
+			if oldAvailable == nil || newAvailable == nil {
+				return oldAvailable != newAvailable
+			}
+			return oldAvailable.Status != newAvailable.Status
+		},
+	}
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&multiclusterv1alpha1.MirrorPeer{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&viewv1beta1.ManagedClusterView{}, builder.WithPredicates(mcvResultChangedPredicate)).
 		Owns(&manifestworkv1.ManifestWork{}, builder.WithPredicates(
 			predicate.Or(predicate.GenerationChangedPredicate{}, manifestWorkStatusChangedPredicate),
 		)).
-		Watches(&addonapiv1alpha1.ManagedClusterAddOn{}, handler.EnqueueRequestsFromMapFunc(addonToMirrorPeerMapFunc),
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
-				mca, ok := object.(*addonapiv1alpha1.ManagedClusterAddOn)
-				if !ok || mca.Name != utils.TokenExchangeName {
-					return false
-				}
-				return true
-			}))).
-		Watches(&addonapiv1alpha1.ClusterManagementAddOn{}, handler.EnqueueRequestsFromMapFunc(clusterAddonToMirrorPeerMapFunc),
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
-				cma, ok := object.(*addonapiv1alpha1.ClusterManagementAddOn)
-				if !ok || cma.Name != utils.TokenExchangeName {
-					return false
-				}
-				return true
-			}))).
+		// tokenexchange MCA/CMA are owned by every MirrorPeer using them via non-controller ownerRefs
+		// (the CMA is the MCA's controller), so match every owner.
+		Owns(&addonapiv1alpha1.ManagedClusterAddOn{},
+			builder.MatchEveryOwner,
+			builder.WithPredicates(
+				utils.NamePredicate(utils.TokenExchangeName),
+				mcaAvailableChangedPredicate,
+			)).
+		Owns(&addonapiv1alpha1.ClusterManagementAddOn{},
+			builder.MatchEveryOwner,
+			builder.WithPredicates(
+				utils.NamePredicate(utils.TokenExchangeName),
+				// CMA status is owned by the addon-manager and not consumed here; only spec drift matters.
+				predicate.GenerationChangedPredicate{},
+			)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(cmToMirrorPeerMapFunc),
 			builder.WithPredicates(
 				predicate.Or(
