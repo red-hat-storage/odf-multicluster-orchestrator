@@ -983,7 +983,7 @@ func TestReconcile_ExternalS3(t *testing.T) {
 			ExternalS3: &multiclusterv1alpha1.ExternalS3Spec{
 				SecretRef: multiclusterv1alpha1.SecretReference{
 					Name:      "ext-s3-creds",
-					Namespace: "dr-system",
+					Namespace: currentNamespace,
 				},
 			},
 			ManagedClusters: []string{"cluster1", "cluster2"},
@@ -995,7 +995,7 @@ func TestReconcile_ExternalS3(t *testing.T) {
 	sourceSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "ext-s3-creds",
-			Namespace: "dr-system",
+			Namespace: currentNamespace,
 			Labels:    map[string]string{utils.CreatedByLabelKey: utils.S3ConfigAddonName},
 		},
 		Data: map[string][]byte{
@@ -1073,6 +1073,46 @@ func TestReconcile_ExternalS3(t *testing.T) {
 	}
 }
 
+func TestReconcilePhases_ExternalS3SecretOutsideOperatorNamespace(t *testing.T) {
+	// Pre-set the finalizer and hub-recovery label so reconcilePhases reaches the
+	// ExternalS3 secret validation on this call.
+	s3Config := &multiclusterv1alpha1.S3Configuration{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "ext-s3",
+			Finalizers: []string{S3ConfigurationFinalizer},
+			Labels:     map[string]string{utils.HubRecoveryLabel: ""},
+		},
+		Spec: multiclusterv1alpha1.S3ConfigurationSpec{
+			ExternalS3: &multiclusterv1alpha1.ExternalS3Spec{
+				SecretRef: multiclusterv1alpha1.SecretReference{
+					Name:      "ext-s3-creds",
+					Namespace: "dr-system",
+				},
+			},
+			ManagedClusters: []string{"cluster1", "cluster2"},
+		},
+	}
+	sourceSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "ext-s3-creds",
+			Namespace: "dr-system",
+			Labels:    map[string]string{utils.CreatedByLabelKey: utils.S3ConfigAddonName},
+		},
+	}
+
+	r := getFakeS3ConfigurationReconciler(t, s3Config, sourceSecret)
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	_, err := r.reconcilePhases(context.TODO(), logger, s3Config)
+	assert.EqualError(t, err, "expected the external secret to be in openshift-operators, found in dr-system")
+
+	// Nothing should be propagated to Ramen for a rejected secret.
+	ramenSecret := &corev1.Secret{}
+	secretName := fmt.Sprintf("s3Config-%v", utils.FnvHash("ext-s3"))
+	err = r.Get(context.TODO(), types.NamespacedName{Name: secretName, Namespace: r.CurrentNamespace}, ramenSecret)
+	assert.True(t, errors.IsNotFound(err), "expected no Ramen secret, got err=%v", err)
+}
+
 func TestReconcilePhases_SetsStatusType(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1097,7 +1137,7 @@ func TestReconcilePhases_SetsStatusType(t *testing.T) {
 				ExternalS3: &multiclusterv1alpha1.ExternalS3Spec{
 					SecretRef: multiclusterv1alpha1.SecretReference{
 						Name:      "ext-s3-creds",
-						Namespace: "dr-system",
+						Namespace: "openshift-operators",
 					},
 				},
 				ManagedClusters: []string{"cluster1"},
