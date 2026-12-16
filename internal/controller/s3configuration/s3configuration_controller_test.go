@@ -520,15 +520,15 @@ func TestEnsureRamenSecret(t *testing.T) {
 	r := getFakeS3ConfigurationReconciler(t, s3Config, sourceSecret)
 	ctx := context.TODO()
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	secretName := fmt.Sprintf("s3config-%v", utils.FnvHash("test-s3config"))
 
-	err := r.ensureRamenSecret(ctx, logger, s3Config, sourceSecret)
+	err := r.ensureRamenSecret(ctx, logger, s3Config, sourceSecret, secretName)
 	if err != nil {
 		t.Errorf("ensureRamenSecret() failed. Error: %s", err)
 	}
 
 	// Verify Ramen secret was created
 	ramenSecret := &corev1.Secret{}
-	secretName := fmt.Sprintf("s3config-%v", utils.FnvHash("test-s3config"))
 	err = r.Get(ctx, types.NamespacedName{
 		Name:      secretName,
 		Namespace: r.CurrentNamespace,
