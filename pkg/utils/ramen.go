@@ -60,7 +60,7 @@ func mergeCustomS3ProfileFields(current *rmn.S3StoreProfile, expected *rmn.S3Sto
 }
 
 // UpdateRamenConfigForS3Configuration updates the Ramen ConfigMap with S3 profile from S3Configuration
-func UpdateRamenConfigForS3Configuration(ctx context.Context, rc client.Client, s3ConfigName string, s3Bucket, s3Region, s3Endpoint string, ramenHubNamespace string, logger *slog.Logger) error {
+func UpdateRamenConfigForS3Configuration(ctx context.Context, rc client.Client, s3ConfigName string, ramenSecretName, s3Bucket, s3Region, s3Endpoint string, ramenHubNamespace string, logger *slog.Logger) error {
 	logger.Info("Updating Ramen Hub Operator config for S3Configuration", "s3ConfigName", s3ConfigName)
 
 	expectedS3Profile := rmn.S3StoreProfile{
@@ -69,7 +69,7 @@ func UpdateRamenConfigForS3Configuration(ctx context.Context, rc client.Client, 
 		S3Region:             s3Region,
 		S3CompatibleEndpoint: s3Endpoint,
 		S3SecretRef: corev1.SecretReference{
-			Name: s3ConfigName,
+			Name: ramenSecretName,
 		},
 	}
 
