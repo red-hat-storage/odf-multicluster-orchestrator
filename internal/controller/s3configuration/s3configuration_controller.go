@@ -354,12 +354,14 @@ func (r *S3ConfigurationReconciler) reconcilePhases(ctx context.Context, logger 
 		return ctrl.Result{}, err
 	}
 
-	if err := r.ensureRamenSecret(ctx, logger, s3Config, secret); err != nil {
+	ramenSecretName := fmt.Sprintf("s3config-%v", utils.FnvHash(s3Config.Name))
+
+	if err := r.ensureRamenSecret(ctx, logger, s3Config, secret, ramenSecretName); err != nil {
 		s3Config.Status.Phase = multiclusterv1alpha1.S3ConfigurationPhaseFailed
 		return ctrl.Result{}, err
 	}
 
-	if err := r.addS3ProfileToRamenConfig(ctx, logger, s3Config, secret); err != nil {
+	if err := r.addS3ProfileToRamenConfig(ctx, logger, s3Config, secret, ramenSecretName); err != nil {
 		s3Config.Status.Phase = multiclusterv1alpha1.S3ConfigurationPhaseFailed
 		return ctrl.Result{}, err
 	}
@@ -682,11 +684,11 @@ func (r *S3ConfigurationReconciler) validateSecret(ctx context.Context, logger *
 }
 
 // ensureRamenSecret copies the S3 credentials to Ramen namespace
-func (r *S3ConfigurationReconciler) ensureRamenSecret(ctx context.Context, logger *slog.Logger, s3Config *multiclusterv1alpha1.S3Configuration, secret *corev1.Secret) error {
+func (r *S3ConfigurationReconciler) ensureRamenSecret(ctx context.Context, logger *slog.Logger, s3Config *multiclusterv1alpha1.S3Configuration, secret *corev1.Secret, ramenSecretName string) error {
 	logger.Info("Copying S3 credentials to Ramen namespace", "sourceSecret", client.ObjectKeyFromObject(secret), "targetNamespace", r.CurrentNamespace)
 
 	ramenSecret := &corev1.Secret{}
-	ramenSecret.Name = fmt.Sprintf("s3config-%v", utils.FnvHash(s3Config.Name))
+	ramenSecret.Name = ramenSecretName
 	ramenSecret.Namespace = r.CurrentNamespace
 
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, ramenSecret, func() error {
@@ -711,11 +713,12 @@ func (r *S3ConfigurationReconciler) ensureRamenSecret(ctx context.Context, logge
 }
 
 // addS3ProfileToRamenConfig updates the Ramen ConfigMap with S3 profile
-func (r *S3ConfigurationReconciler) addS3ProfileToRamenConfig(ctx context.Context, logger *slog.Logger, s3Config *multiclusterv1alpha1.S3Configuration, secret *corev1.Secret) error {
+func (r *S3ConfigurationReconciler) addS3ProfileToRamenConfig(ctx context.Context, logger *slog.Logger, s3Config *multiclusterv1alpha1.S3Configuration, secret *corev1.Secret, ramenSecretName string) error {
 	return utils.UpdateRamenConfigForS3Configuration(
 		ctx,
 		r.Client,
 		s3Config.Name,
+		ramenSecretName,
 		string(secret.Data[utils.S3BucketName]),
 		string(secret.Data[utils.S3Region]),
 		string(secret.Data[utils.S3Endpoint]),
