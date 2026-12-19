@@ -184,10 +184,15 @@ func (r *ProtectedApplicationViewReconciler) Reconcile(ctx context.Context, req 
 		return ctrl.Result{}, nil
 	}
 
+	drpcNamespace := pav.Spec.DRPCRef.Namespace
+	if drpcNamespace != pav.Namespace {
+		return ctrl.Result{}, fmt.Errorf("namespace mismatch for pav and drpc ref")
+	}
+
 	drpc := &ramenv1alpha1.DRPlacementControl{}
 	drpcKey := types.NamespacedName{
 		Name:      pav.Spec.DRPCRef.Name,
-		Namespace: pav.Spec.DRPCRef.Namespace,
+		Namespace: drpcNamespace,
 	}
 	if err := r.Get(ctx, drpcKey, drpc); err != nil {
 		if apierrors.IsNotFound(err) {
