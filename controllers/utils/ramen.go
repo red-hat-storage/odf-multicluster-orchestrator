@@ -29,6 +29,7 @@ func createOrUpdateRamenS3Secret(ctx context.Context, rc client.Client, scheme *
 	_, err := controllerutil.CreateOrUpdate(ctx, rc, &secret, func() error {
 		secret.Labels = map[string]string{
 			CreatedByLabelKey: MirrorPeerSecret,
+			HubRecoveryLabel:  "",
 		}
 		secret.Type = corev1.SecretTypeOpaque
 		secret.Data = map[string][]byte{
